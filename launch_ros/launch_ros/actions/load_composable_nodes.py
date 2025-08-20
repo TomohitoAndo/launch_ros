@@ -55,6 +55,7 @@ from ..utilities.normalize_parameters import normalize_parameter_dict
 class LoadComposableNodes(Action):
     """Action that loads composable ROS nodes into a running container."""
 
+    # クラス全体で共有するロック。複数インスタンス/スレッドからの同時ロードを直列化するために使用
     lock = threading.Lock()
 
     def __init__(
@@ -122,9 +123,7 @@ class LoadComposableNodes(Action):
             while not self.__rclpy_load_node_client.wait_for_service(timeout_sec=1.0):
                 if context.is_shutdown:
                     self.__logger.warning(
-                        "Abandoning wait for the '{}' service, due to shutdown.".format(
-                            self.__rclpy_load_node_client.srv_name
-                        )
+                        f"Abandoning wait for the '{self.__rclpy_load_node_client.srv_name}' service, due to shutdown."
                     )
                     return
 
@@ -135,11 +134,20 @@ class LoadComposableNodes(Action):
                 nonlocal event
                 event.set()
 
-            self.__logger.debug(
-                "Calling the '{}' service with request '{}'".format(
-                    self.__rclpy_load_node_client.srv_name, request
-                )
+            # デバッグ出力：これからロードする1件の詳細
+            self.__logger.info(
+                f"[LoadComposableNodes] Calling load service on container='{self.__final_target_container_name}' "
+                f"with request {{package='{getattr(request, 'package_name', None)}', "
+                f"plugin='{getattr(request, 'plugin_name', None)}', "
+                f"name='{getattr(request, 'node_name', None)}', "
+                f"ns='{getattr(request, 'node_namespace', None)}'}}"
             )
+            if getattr(request, "remap_rules", None):
+                self.__logger.debug(f"[LoadComposableNodes]   remaps={request.remap_rules}")
+            if getattr(request, "parameters", None):
+                self.__logger.debug(f"[LoadComposableNodes]   parameters(count={len(request.parameters)})")
+            if getattr(request, "extra_arguments", None):
+                self.__logger.debug(f"[LoadComposableNodes]   extra_arguments={request.extra_arguments}")
 
             response_future = self.__rclpy_load_node_client.call_async(request)
             response_future.add_done_callback(unblock)
@@ -147,8 +155,7 @@ class LoadComposableNodes(Action):
             while not event.wait(1.0):
                 if context.is_shutdown:
                     self.__logger.warning(
-                        "Abandoning wait for the '{}' service response, due to shutdown.".format(
-                            self.__rclpy_load_node_client.srv_name),
+                        f"Abandoning wait for the '{self.__rclpy_load_node_client.srv_name}' service response, due to shutdown."
                     )
                     response_future.cancel()
                     return
@@ -158,7 +165,7 @@ class LoadComposableNodes(Action):
                 raise response_future.exception()
             response = response_future.result()
 
-            self.__logger.debug("Received response '{}'".format(response))
+            self.__logger.info(f"Received response '{response}'")
 
             node_name = response.full_node_name if response.full_node_name else request.node_name
             if response.success:
@@ -170,18 +177,15 @@ class LoadComposableNodes(Action):
                             self.__final_target_container_name
                         )
                         container_logger.warning(
-                            'there are now at least {} nodes with the name {} created within this '
-                            'launch context'.format(node_name_count, node_name)
+                            f"there are now at least {node_name_count} nodes with the name {node_name} created within this launch context"
                         )
-                self.__logger.info("Loaded node '{}' in container '{}'".format(
-                    response.full_node_name, self.__final_target_container_name
-                ))
+                self.__logger.info(
+                    f"[LoadComposableNodes] Loaded node '{response.full_node_name}' in container '{self.__final_target_container_name}'"
+                )
             else:
                 self.__logger.error(
-                    "Failed to load node '{}' of type '{}' in container '{}': {}".format(
-                        node_name, request.plugin_name, self.__final_target_container_name,
-                        response.error_message
-                    )
+                    f"[LoadComposableNodes] Failed to load node '{node_name}' (plugin='{request.plugin_name}') "
+                    f"in container '{self.__final_target_container_name}': {response.error_message}"
                 )
 
     def _load_in_sequence(
@@ -236,6 +240,28 @@ class LoadComposableNodes(Action):
             get_composable_node_load_request(node_description, context)
             for node_description in self.__composable_node_descriptions
         ]
+
+        # これからロードするノード群の一覧を出力
+        self.__logger.info(
+            f"[LoadComposableNodes] Preparing to load {len(load_node_requests)} nodes into container '{self.__final_target_container_name}'"
+        )
+        for idx, req in enumerate(load_node_requests, start=1):
+            # if req.node_namespace != "/map":
+            #     continue
+
+            self.__logger.info(
+                f"[LoadComposableNodes] [{idx}/{len(load_node_requests)}] "
+                f"package='{getattr(req, 'package_name', None)}', "
+                f"plugin='{getattr(req, 'plugin_name', None)}', "
+                f"name='{getattr(req, 'node_name', None)}', "
+                f"ns='{getattr(req, 'node_namespace', None)}'"
+            )
+            if getattr(req, "remap_rules", None):
+                self.__logger.debug(f"  remaps={req.remap_rules}")
+            if getattr(req, "parameters", None):
+                self.__logger.debug(f"  parameters(count={len(req.parameters)})")
+            if getattr(req, "extra_arguments", None):
+                self.__logger.debug(f"  extra_arguments={req.extra_arguments}")
 
         context.add_completion_future(
             context.asyncio_loop.run_in_executor(
